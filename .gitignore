@@ -1,0 +1,14 @@
+.venv/
+.kandinsky-venv/
+data/
+config.json
+*.log
+__pycache__/
+*.py[cod]
+*.gguf
+*.pth
+*.safetensors
+*.png
+*.jpg
+*.jpeg
+*.webp

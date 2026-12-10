@@ -1,0 +1,157 @@
+import argparse,base64,json,pathlib,sys,time,urllib.request,urllib.error,threading,re,subprocess,tempfile,atexit,queue,shutil
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+FORMAT=ROOT/'caption-format.txt'
+CONFIG_PATH=ROOT/'config.json'
+URL='http://127.0.0.1:8081/v1/chat/completions'
+def config():
+ try:return json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))
+ except FileNotFoundError:raise RuntimeError('Run Install.bat first to configure the models and dependencies.')
+def remove_process_sections(text):
+ # Only discard an explicit process-note heading and its body. Resume at the
+ # next recognized caption heading so legitimate fields are not dropped.
+ note=re.compile(r'^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:final\s+check|(?:final\s+)?(?:quality\s+check|self[ -]?check|audit|verification|compliance(?:\s+report)?|reasoning|process\s+notes?))(?:\*\*)?\s*(?::(?:\*\*)?|$)',re.I)
+ field=re.compile(r'^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:Mode|Era|Theme|Fashion|Additional Tags|Scene|Subjects|Objects|Relationships|Geometry|Materials and Colour|Lighting|Text and UI|Visible Effects|Prompt)(?:\*\*)?\s*(?::(?:\*\*)?|$)',re.I)
+ output=[];discard=False
+ for line in text.splitlines():
+  if note.match(line):discard=True;continue
+  if discard and field.match(line):discard=False
+  if not discard:output.append(line)
+ return '\n'.join(output).strip()
+def remove_duplicate_caption(text):
+ # A second full caption sometimes follows the first Prompt. Keep the first
+ # complete caption; do not rewrite or deduplicate individual observations.
+ mode=re.compile(r'^\s*(?:\*\*)?Mode(?:\*\*)?\s*(?::(?:\*\*)?|$)',re.I)
+ prompt=re.compile(r'^\s*(?:\*\*)?Prompt(?:\*\*)?\s*(?::(?:\*\*)?|$)',re.I)
+ lines=text.splitlines();seen_prompt=False
+ for i,line in enumerate(lines):
+  if prompt.match(line):seen_prompt=True
+  elif seen_prompt and mode.match(line):
+   end=i
+   while end and (not lines[end-1].strip() or re.match(r'^\s*#+\s*Caption\s+Fields\s*$',lines[end-1],re.I)):end-=1
+   return '\n'.join(lines[:end]).rstrip()
+ return text
+KANDINSKY_WORKER=ROOT/'src'/'kandinsky_worker.py'
+_upscaler=None
+class KandinskyUpscaler:
+ def __init__(self):
+  cfg=config();KANDINSKY_PYTHON=pathlib.Path(cfg['kandinsky_python']);KANDINSKY_MODEL=pathlib.Path(cfg['kandinsky_model']);KANDINSKY_WEIGHTS=pathlib.Path(cfg['kandinsky_weights'])
+  for item in (KANDINSKY_PYTHON,KANDINSKY_WORKER,KANDINSKY_WEIGHTS):
+   if not item.is_file():raise RuntimeError('Kandinsky is unavailable; check that its environment, Kohaku worker and F: model drive are available.')
+  scratch=pathlib.Path(cfg['data_dir'])/'scratch';scratch.mkdir(parents=True,exist_ok=True)
+  self.temp=tempfile.TemporaryDirectory(prefix='caption-kandinsky-',dir=str(scratch))
+  self.messages=queue.Queue();self.lock=threading.Lock()
+  self.proc=subprocess.Popen([str(KANDINSKY_PYTHON),'-u',str(KANDINSKY_WORKER),'--model',str(KANDINSKY_MODEL),'--revision','local-q8','--device','cuda','--creativity','0','--weights',str(KANDINSKY_WEIGHTS)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding='utf8',errors='replace',bufsize=1,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+  threading.Thread(target=self._reader,daemon=True).start()
+  try:self._receive(360)
+  except BaseException:self.close();raise
+ def _reader(self):
+  for line in self.proc.stdout:
+   if line.startswith('KOH_IMAGE_SR:'):
+    try:self.messages.put(json.loads(line[len('KOH_IMAGE_SR:'):]))
+    except ValueError:self.messages.put({'error':'Invalid response from Kandinsky'})
+  self.messages.put({'error':'Kandinsky exited unexpectedly'})
+ def _receive(self,timeout):
+  try:reply=self.messages.get(timeout=timeout)
+  except queue.Empty:raise RuntimeError('Kandinsky did not respond within the time limit.')
+  if 'error' in reply:raise RuntimeError('Kandinsky failed: '+reply['error'])
+  return reply
+ def enlarge(self,image):
+  from PIL import Image
+  with self.lock:
+   source=pathlib.Path(self.temp.name)/'source.png';target=pathlib.Path(self.temp.name)/'output.png'
+   image.save(source,format='PNG');target.unlink(missing_ok=True)
+   factor=4 if max(image.size)<384 else 2
+   self.proc.stdin.write(json.dumps({'input':str(source),'output':str(target),'factor':factor})+'\n');self.proc.stdin.flush();self._receive(300)
+   with Image.open(target) as result:result.load();return result.convert('RGB')
+ def close(self):
+  if hasattr(self,'proc') and self.proc.poll() is None:
+   try:self.proc.stdin.write('{"stop":true}\n');self.proc.stdin.flush();self.proc.wait(timeout=15)
+   except Exception:
+    self.proc.terminate()
+    try:self.proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:self.proc.kill();self.proc.wait()
+  if hasattr(self,'temp'):self.temp.cleanup()
+def upscale_detail(image):
+ global _upscaler
+ if _upscaler is None:
+  _upscaler=KandinskyUpscaler();atexit.register(_upscaler.close)
+ return _upscaler.enlarge(image)
+def caption(image):
+ p=pathlib.Path(image);ext=p.suffix.lower(); mime={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'}.get(ext)
+ if not mime:raise ValueError('Choose a JPEG, PNG, or WebP image.')
+ start=time.time()
+ # Locate potential lettering locally; never pass an OCR guess as ground truth.
+ import easyocr, numpy as np, cv2
+ from PIL import Image,ImageOps
+ with Image.open(p) as src:
+  oriented=ImageOps.exif_transpose(src).copy();has_alpha=oriented.mode in ('RGBA','LA') or 'transparency' in oriented.info
+  im=oriented.convert('RGB')
+ detector=easyocr.Reader(['en'],gpu=False,model_storage_directory=str(pathlib.Path(config()['data_dir'])/'text-detector'),download_enabled=False,recognizer=False,verbose=False)
+ horizontal,free=detector.detect(cv2.cvtColor(np.asarray(im),cv2.COLOR_RGB2BGR)); boxes=[]
+ for x1,x2,y1,y2 in horizontal[0]: boxes.append((x1,y1,x2,y2))
+ for poly in free[0]:
+  xs=[v[0] for v in poly];ys=[v[1] for v in poly];boxes.append((min(xs),min(ys),max(xs),max(ys)))
+ def image_url(img):
+  import io
+  b=io.BytesIO();img.save(b,format='PNG');return 'data:image/png;base64,'+base64.b64encode(b.getvalue()).decode('ascii')
+ if boxes:
+  content=[{'type':'text','text':'The first image is the complete original scene. The following images are enlarged details of detected text regions from that same still image. Use them to read visible lettering. Produce one caption of the original scene, transcribing exact words only when recognizable; do not describe the detail views or duplicate subjects.'},{'type':'image_url','image_url':{'url':image_url(im)}}]
+  for x1,y1,x2,y2 in boxes[:4]:
+   pad=max(x2-x1,y2-y1)*0.5; crop=im.crop((max(0,int(x1-pad)),max(0,int(y1-pad)),min(im.width,int(x2+pad)),min(im.height,int(y2+pad))))
+   if max(crop.size)<768:crop=upscale_detail(crop)
+   crop.thumbnail((768,768),Image.Resampling.LANCZOS)
+   content.append({'type':'image_url','image_url':{'url':image_url(crop)}})
+  endpoint=URL
+ else:
+  # Match the original local proxy: cap the longest edge at 768 and JPEG-encode
+  # opaque resized images with quality 95; small inputs remain untouched.
+  if max(im.size)>768:
+   import io
+   oriented.thumbnail((768,768),Image.Resampling.LANCZOS);b=io.BytesIO()
+   if has_alpha:oriented.save(b,format='PNG');mime='image/png'
+   else:oriented.convert('RGB').save(b,format='JPEG',quality=95,subsampling=0);mime='image/jpeg'
+   encoded=base64.b64encode(b.getvalue()).decode('ascii')
+  else:encoded=base64.b64encode(p.read_bytes()).decode('ascii')
+  content=[{'type':'text','text':'Caption this still image using the requested labeled fields.'},{'type':'image_url','image_url':{'url':'data:'+mime+';base64,'+encoded}}];endpoint=URL
+ rules=FORMAT.read_text(encoding='utf-8-sig');body={'model':'local','messages':[{'role':'system','content':rules},{'role':'user','content':content}],'max_tokens':3500,'thinking_budget_tokens':512,'temperature':0.2};req=urllib.request.Request(endpoint,json.dumps(body).encode('utf8'),{'Content-Type':'application/json'})
+ with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=240) as r:d=json.load(r)
+ choice=d['choices'][0];result=choice['message'].get('content','').strip()
+ if choice['finish_reason']!='stop' or not result:raise RuntimeError('The model did not complete the caption; no output was saved.')
+ # Remove standalone or trailing absence notices without deleting surrounding visual facts.
+ result=re.sub(r'(?i)(?:[,;]\s*|\s+with\s+)no\s+visible\s+(?:text|writing|lettering)(?:\s+(?:overlays?|elements?))?(?:\s+or\s+(?:interface(?:\s+elements?)?|ui|overlays?))?(?=[.!?])','',result)
+ result=re.sub(r'(?i),\s*(?:with\s+)?no\s+visible\s+(?:text|writing|lettering)(?:\s+or\s+(?:interface|ui))?(?=[.!?])','',result)
+ result=re.sub(r'(?i),\s*(?:though|although)\s+the\s+source\s+itself\s+is\s+not\s+visible(?:\s+in\s+(?:the\s+)?(?:frame|image))?(?=[.!?])','',result)
+ result=re.sub(r'(?im)^\s*(?:there\s+(?:is|are)\s+)?no\s+(?:visible|legible|readable)\s+(?:text|writing|lettering|interface|ui)(?:\s+or\s+(?:interface|ui|writing|text))?\s*[.!]?\s*$','',result)
+ result=remove_duplicate_caption(remove_process_sections(result))
+ return result,round(time.time()-start,1)
+def write_new(path,text):
+ p=pathlib.Path(path);p.parent.mkdir(parents=True,exist_ok=True)
+ with p.open('x',encoding='utf8') as f:f.write(text+'\n')
+def gui():
+ import tkinter as tk
+ from tkinter import ttk,filedialog,messagebox
+ root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x390');path=tk.StringVar();status=tk.StringVar(value='Choose an image. The new caption will be saved separately.')
+ ttk.Label(root,text='Image to caption').pack(anchor='w',padx=15,pady=(16,4)); row=ttk.Frame(root);row.pack(fill='x',padx=15);ttk.Entry(row,textvariable=path).pack(side='left',fill='x',expand=True);ttk.Button(row,text='Choose image',command=lambda:path.set(filedialog.askopenfilename(filetypes=[('Images','*.jpg *.jpeg *.png *.webp')]))).pack(side='left',padx=8)
+ ttk.Label(root,textvariable=status,wraplength=640).pack(anchor='w',padx=15,pady=18); info=tk.Text(root,height=8,wrap='word');info.pack(fill='both',expand=True,padx=15,pady=5);info.insert('1.0','A local scan looks for text. If it finds likely lettering, Kandinsky enlarges small details and Qwen receives them with the original image in one request. The first upscaler load can take several minutes. Otherwise images are limited to a 768-pixel longest edge. Existing captions are never overwritten.');info.configure(state='disabled')
+ def run():
+  image=path.get().strip()
+  if not image:return
+  captions_dir=pathlib.Path(config()['data_dir'])/'captions';captions_dir.mkdir(parents=True,exist_ok=True)
+  target=filedialog.asksaveasfilename(title='Save new caption',initialdir=str(captions_dir),initialfile=pathlib.Path(image).stem+'-qwen.txt',defaultextension='.txt',filetypes=[('Text','*.txt')])
+  if not target:return
+  if pathlib.Path(target).exists():messagebox.showerror('File exists','Choose a new filename; existing files are not overwritten.');return
+  button.configure(state='disabled');status.set('Captioning locally; this may take a minute.')
+  def worker():
+   try:
+    text,seconds=caption(image);write_new(target,text);root.after(0,lambda:(status.set(f'Saved in {seconds} seconds: {target}'),button.configure(state='normal')))
+   except Exception as exc:root.after(0,lambda e=str(exc):(status.set('Captioning did not complete.'),button.configure(state='normal'),messagebox.showerror('Captioning failed',e)))
+  threading.Thread(target=worker,daemon=True).start()
+ button=ttk.Button(root,text='Create caption',command=run);button.pack(anchor='w',padx=15,pady=12);root.mainloop()
+if __name__=='__main__':
+ parser=argparse.ArgumentParser();parser.add_argument('--image');parser.add_argument('--output');args=parser.parse_args()
+ if args.image and args.output:
+  result,seconds=caption(args.image);write_new(args.output,result);print(json.dumps({'seconds':seconds,'characters':len(result)}))
+ elif args.image or args.output:parser.error('Provide both --image and --output')
+ else:gui()
+
+

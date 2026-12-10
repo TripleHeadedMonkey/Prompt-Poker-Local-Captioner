@@ -1,0 +1,54 @@
+import importlib.util,io,pathlib,sys,tempfile,unittest,zipfile,hashlib,types
+from unittest import mock
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+def load(name,path):
+ spec=importlib.util.spec_from_file_location(name,path);mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);return mod
+caption=load('captioner',ROOT/'src'/'captioner.py')
+installer=load('installer',ROOT/'src'/'install.py')
+class TestCaption(unittest.TestCase):
+ def test_process_section_before_prompt(self):
+  s='Scene: room\n**Final check:** private\nnotes\n**Prompt:** description';r=caption.remove_process_sections(s);self.assertIn('description',r);self.assertNotIn('private',r)
+ def test_process_section_after_prompt(self):
+  s='Prompt: description\n**Final check:** private';r=caption.remove_process_sections(s);self.assertEqual(r,'Prompt: description')
+ def test_no_heading_does_not_change(self):
+  s='Prompt: A checkered cloth.';self.assertEqual(caption.remove_process_sections(s),s)
+ def test_removes_duplicate_complete_caption(self):
+  s='# Caption Fields\n**Mode**\nphoto\n**Prompt**\nfirst\n\n# Caption Fields\n**Mode**\nphoto\n**Prompt**\nsecond';r=caption.remove_duplicate_caption(s);self.assertIn('first',r);self.assertNotIn('second',r);self.assertEqual(r.count('# Caption Fields'),1)
+ def test_keeps_single_caption(self):
+  s='Mode: photo\nPrompt: A house.';self.assertEqual(caption.remove_duplicate_caption(s),s)
+class TestInstaller(unittest.TestCase):
+ def test_rejects_zip_traversal(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=pathlib.Path(d);z=root/'bad.zip'
+   with zipfile.ZipFile(z,'w') as f:f.writestr('../outside.txt','bad')
+   with self.assertRaises(ValueError):installer.secure_extract(z,root/'target')
+ def test_hashes_are_64_hex_characters(self):
+  for digest in installer.HASHES.values():self.assertEqual(len(digest),64);int(digest,16)
+ def test_existing_assets_flow_writes_config_without_downloading(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=pathlib.Path(d);q=root/'q';v=root/'v';k=root/'k';data=root/'data';run=root/'runtime';[x.mkdir() for x in (q,v,k,data,run)]
+   contents=b'test model data';hashes={}
+   for folder,name in [(q,installer.SHARD1),(q,installer.SHARD2),(v,installer.VISION),(k,installer.KWEIGHTS)]:
+    (folder/name).write_bytes(contents);hashes[name]=hashlib.sha256(contents).hexdigest()
+   for n in ('model_index.json','transformer/config.json','vae/config.json','vae/diffusion_pytorch_model.safetensors'):
+    p=k/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'x')
+   exe=run/'llama-server.exe';exe.write_bytes(b'x');answers=iter([str(data),'y',str(q),'y',str(v/installer.VISION),'y',str(k),'y',str(exe)])
+   fake_hub=types.SimpleNamespace(snapshot_download=mock.Mock(side_effect=AssertionError('Unexpected download')))
+   fake_version=types.SimpleNamespace(stdout='version build 12973 CUDA0',stderr='')
+   support={name:hashlib.sha256(b'x').hexdigest() for name in installer.K_SUPPORT}
+   with mock.patch.object(installer,'ROOT',root),mock.patch.dict(installer.HASHES,hashes,clear=True),mock.patch.dict(installer.K_SUPPORT,support,clear=True),mock.patch('builtins.input',side_effect=lambda *_:next(answers)),mock.patch.dict(sys.modules,{'huggingface_hub':fake_hub}),mock.patch.object(installer,'run') as commands,mock.patch.object(installer.subprocess,'run',return_value=fake_version):
+    installer.main();cfg=__import__('json').loads((root/'config.json').read_text(encoding='utf8'));self.assertEqual(pathlib.Path(cfg['qwen_model']),q/installer.SHARD1);self.assertEqual(pathlib.Path(cfg['vision']),v/installer.VISION);self.assertEqual(pathlib.Path(cfg['runtime']),exe);self.assertGreater(commands.call_count,1);fake_hub.snapshot_download.assert_not_called()
+ def test_download_selection_uses_pinned_revisions(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=pathlib.Path(d);data=root/'data';data.mkdir();content=b'downloaded test data'
+   hashes={name:hashlib.sha256(content).hexdigest() for name in (installer.SHARD1,installer.SHARD2,installer.VISION,installer.KWEIGHTS)}
+   seen=[]
+   def snapshot(repo,revision,local_dir,allow_patterns):
+    seen.append((repo,revision));dest=pathlib.Path(local_dir)
+    for name in allow_patterns:
+     path=dest/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(content)
+   hub=types.SimpleNamespace(snapshot_download=snapshot);answers=iter([str(data),'n','n','n','n']);exe=root/'llama-server.exe';exe.write_bytes(b'x')
+   support={name:hashlib.sha256(content).hexdigest() for name in installer.K_SUPPORT}
+   with mock.patch.object(installer,'ROOT',root),mock.patch.dict(installer.HASHES,hashes,clear=True),mock.patch.dict(installer.K_SUPPORT,support,clear=True),mock.patch('builtins.input',side_effect=lambda *_:next(answers)),mock.patch.dict(sys.modules,{'huggingface_hub':hub}),mock.patch.object(installer,'run'),mock.patch.object(installer,'download_runtime',return_value=exe),mock.patch.object(installer.subprocess,'run',return_value=types.SimpleNamespace(stdout='CUDA0',stderr='')):
+    installer.main();self.assertEqual(seen,[(installer.QREPO,installer.QREV),(installer.QREPO,installer.VREV),(installer.KREPO,installer.KREV)]);self.assertTrue((root/'config.json').is_file())
+if __name__=='__main__':unittest.main()
