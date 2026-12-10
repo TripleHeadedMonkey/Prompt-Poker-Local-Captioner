@@ -128,10 +128,26 @@ def caption(image):
 def write_new(path,text):
  p=pathlib.Path(path);p.parent.mkdir(parents=True,exist_ok=True)
  with p.open('x',encoding='utf8') as f:f.write(text+'\n')
+def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None):
+ folder=pathlib.Path(folder);output_folder=pathlib.Path(output_folder)
+ if not folder.is_dir():raise ValueError('Choose an existing image folder.')
+ images=sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png','.webp')),key=lambda p:p.name.casefold())
+ if not images:raise ValueError('No JPEG, PNG or WebP images found in that folder.')
+ output_folder.mkdir(parents=True,exist_ok=True);done=skipped=0;errors=[];processed=0
+ for index,image in enumerate(images,1):
+  if stop and stop.is_set():break
+  target=output_folder/(image.stem+'.txt');progress(index,len(images),image.name)
+  if target.exists():skipped+=1;processed+=1;continue
+  try:
+   text,_=caption(image);write_new(target,text);done+=1
+  except FileExistsError:skipped+=1
+  except Exception as exc:errors.append((image.name,str(exc)))
+  processed+=1
+ return {'saved':done,'skipped':skipped,'errors':errors,'remaining':len(images)-processed}
 def gui():
  import tkinter as tk
  from tkinter import ttk,filedialog,messagebox
- root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x390');path=tk.StringVar();status=tk.StringVar(value='Choose an image. The new caption will be saved separately.')
+ root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x470');path=tk.StringVar();status=tk.StringVar(value='Choose an image or a folder of images.')
  ttk.Label(root,text='Image to caption').pack(anchor='w',padx=15,pady=(16,4)); row=ttk.Frame(root);row.pack(fill='x',padx=15);ttk.Entry(row,textvariable=path).pack(side='left',fill='x',expand=True);ttk.Button(row,text='Choose image',command=lambda:path.set(filedialog.askopenfilename(filetypes=[('Images','*.jpg *.jpeg *.png *.webp')]))).pack(side='left',padx=8)
  ttk.Label(root,textvariable=status,wraplength=640).pack(anchor='w',padx=15,pady=18); info=tk.Text(root,height=8,wrap='word');info.pack(fill='both',expand=True,padx=15,pady=5);info.insert('1.0','A local scan looks for text. If it finds likely lettering, Kandinsky enlarges small details and Qwen receives them with the original image in one request. The first upscaler load can take several minutes. Otherwise images are limited to a 768-pixel longest edge. Existing captions are never overwritten.');info.configure(state='disabled')
  def run():
@@ -141,13 +157,32 @@ def gui():
   target=filedialog.asksaveasfilename(title='Save new caption',initialdir=str(captions_dir),initialfile=pathlib.Path(image).stem+'-qwen.txt',defaultextension='.txt',filetypes=[('Text','*.txt')])
   if not target:return
   if pathlib.Path(target).exists():messagebox.showerror('File exists','Choose a new filename; existing files are not overwritten.');return
-  button.configure(state='disabled');status.set('Captioning locally; this may take a minute.')
+  button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Captioning locally; this may take a minute.')
   def worker():
    try:
-    text,seconds=caption(image);write_new(target,text);root.after(0,lambda:(status.set(f'Saved in {seconds} seconds: {target}'),button.configure(state='normal')))
-   except Exception as exc:root.after(0,lambda e=str(exc):(status.set('Captioning did not complete.'),button.configure(state='normal'),messagebox.showerror('Captioning failed',e)))
+    text,seconds=caption(image);write_new(target,text);root.after(0,lambda:(status.set(f'Saved in {seconds} seconds: {target}'),button.configure(state='normal'),batch_button.configure(state='normal')))
+   except Exception as exc:root.after(0,lambda e=str(exc):(status.set('Captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),messagebox.showerror('Captioning failed',e)))
   threading.Thread(target=worker,daemon=True).start()
- button=ttk.Button(root,text='Create caption',command=run);button.pack(anchor='w',padx=15,pady=12);root.mainloop()
+ button=ttk.Button(root,text='Create caption',command=run);button.pack(anchor='w',padx=15,pady=6)
+ def batch():
+  folder=filedialog.askdirectory(title='Choose the folder of images')
+  if not folder:return
+  out=filedialog.askdirectory(title='Choose where to save the captions (existing files are skipped)',initialdir=folder)
+  if not out:return
+  button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Starting folder captioning...')
+  def worker():
+   try:
+    def update(i,total,name):root.after(0,lambda:status.set(f'Image {i} of {total}: {name}'))
+    result=caption_folder(folder,out,update)
+    def finished():
+     button.configure(state='normal');batch_button.configure(state='normal')
+     status.set(f"Finished: {result['saved']} saved, {result['skipped']} skipped, {len(result['errors'])} failed.")
+     if result['errors']:messagebox.showwarning('Some images failed','\n'.join(f'{name}: {error}' for name,error in result['errors'][:10]))
+    root.after(0,finished)
+   except Exception as exc:root.after(0,lambda e=str(exc):(status.set('Folder captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),messagebox.showerror('Folder captioning failed',e)))
+  threading.Thread(target=worker,daemon=True).start()
+ batch_button=ttk.Button(root,text='Caption a folder',command=batch);batch_button.pack(anchor='w',padx=15,pady=6)
+ root.mainloop()
 if __name__=='__main__':
  parser=argparse.ArgumentParser();parser.add_argument('--image');parser.add_argument('--output');args=parser.parse_args()
  if args.image and args.output:

@@ -8,7 +8,7 @@ A Windows captioning application that reproduces the tested local Qwen image-cap
 2. If no text is detected, sends the image at a maximum 768-pixel longest edge. It preserves aspect ratio and does not enlarge small images.
 3. If text is detected, sends the original image and up to four detected text-region views to Qwen in **one request**. Small regions are enlarged by Kandinsky ImageSR 2.0 Q8 at creativity 0, then limited to 768 pixels for the detail view.
 4. Writes a Prompt Poker-style caption with the supplied field instructions. Obvious process/check sections, duplicate complete captions and a few recurring absence notices are removed locally.
-5. Saves to a filename you choose and **never overwrites an existing file**.
+5. Captions individual images or a folder, processing images one at a time. Existing files are **never overwritten**.
 
 This is a single-pass, Prompt Poker-**style** implementation. It does not claim to execute every stage, rule gate, evidence ledger or validator in the separate Prompt Poker skill. The text detector can miss lettering or flag non-text. Kandinsky can invent or change tiny details, and Qwen can misread or hallucinate. Review important text against the original image.
 
@@ -26,6 +26,8 @@ This is a single-pass, Prompt Poker-**style** implementation. It does not claim 
 3. For each component, choose whether you already have the tested version. If yes, provide its local path; if no, the installer downloads it. Qwen's two shards must share one folder and retain their original names.
 4. The installer verifies the exact Qwen shards, projector, and Kandinsky Q8 weight file against SHA-256 checksums. It installs isolated Python environments and the local detector. Existing model files are read, not overwritten.
 5. Double-click **Start-Captioner.bat**, select an image, choose a new caption filename, and start. The model can take a few minutes to load; the first Kandinsky load can be longer. Keep the caption window open for repeated use so Kandinsky can be reused.
+
+For a batch, select **Caption a folder**, choose the image folder, then choose a folder for the resulting captions. Each caption uses the image's base name with a `.txt` extension, suitable for matching images to captions. Existing caption files are skipped, including images sharing the same base name; choose an empty output folder to produce new captions without touching earlier ones. JPEG, PNG and WebP files directly in the selected folder are processed, one at a time; subfolders are not scanned. The window reports progress, skipped files and failures. Keep it open until the batch finishes; if interrupted, rerun it to skip captions already saved.
 
 If a matching Qwen server with vision is already listening on `127.0.0.1:8081`, the launcher reuses it. If that port belongs to a different server, it stops and asks you to free the port. The launcher stops only the server process it started when the caption window closes. The app does not expose the server to your network.
 

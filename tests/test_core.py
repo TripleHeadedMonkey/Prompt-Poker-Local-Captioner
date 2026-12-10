@@ -16,6 +16,19 @@ class TestCaption(unittest.TestCase):
   s='# Caption Fields\n**Mode**\nphoto\n**Prompt**\nfirst\n\n# Caption Fields\n**Mode**\nphoto\n**Prompt**\nsecond';r=caption.remove_duplicate_caption(s);self.assertIn('first',r);self.assertNotIn('second',r);self.assertEqual(r.count('# Caption Fields'),1)
  def test_keeps_single_caption(self):
   s='Mode: photo\nPrompt: A house.';self.assertEqual(caption.remove_duplicate_caption(s),s)
+ def test_folder_skips_existing_continues_after_failure(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=pathlib.Path(d);images=root/'images';out=root/'captions';images.mkdir();out.mkdir()
+   for name in ('a.jpg','b.png','c.webp','ignore.txt'):(images/name).write_bytes(b'x')
+   (out/'a.txt').write_text('original',encoding='utf8')
+   def fake(path):
+    if path.name=='b.png':raise RuntimeError('bad image')
+    return 'caption',1
+   with mock.patch.object(caption,'caption',side_effect=fake):result=caption.caption_folder(images,out)
+   self.assertEqual((result['saved'],result['skipped'],len(result['errors'])),(1,1,1));self.assertEqual((out/'a.txt').read_text(encoding='utf8'),'original');self.assertEqual((out/'c.txt').read_text(encoding='utf8'),'caption\n')
+ def test_folder_rejects_empty_directory(self):
+  with tempfile.TemporaryDirectory() as d:
+   with self.assertRaises(ValueError):caption.caption_folder(d,pathlib.Path(d)/'output')
 class TestInstaller(unittest.TestCase):
  def test_rejects_zip_traversal(self):
   with tempfile.TemporaryDirectory() as d:
