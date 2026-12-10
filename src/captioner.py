@@ -81,7 +81,8 @@ def caption(image):
  if not mime:raise ValueError('Choose a JPEG, PNG, or WebP image.')
  start=time.time()
  # Locate potential lettering locally; never pass an OCR guess as ground truth.
- import easyocr, numpy as np, cv2
+ import easyocr, numpy as np, cv2, torch
+ torch.set_num_threads(4)
  from PIL import Image,ImageOps
  with Image.open(p) as src:
   oriented=ImageOps.exif_transpose(src).copy();has_alpha=oriented.mode in ('RGBA','LA') or 'transparency' in oriented.info
