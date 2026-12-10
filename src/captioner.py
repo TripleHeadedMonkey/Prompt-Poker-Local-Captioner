@@ -36,7 +36,7 @@ class KandinskyUpscaler:
  def __init__(self):
   cfg=config();KANDINSKY_PYTHON=pathlib.Path(cfg['kandinsky_python']);KANDINSKY_MODEL=pathlib.Path(cfg['kandinsky_model']);KANDINSKY_WEIGHTS=pathlib.Path(cfg['kandinsky_weights'])
   for item in (KANDINSKY_PYTHON,KANDINSKY_WORKER,KANDINSKY_WEIGHTS):
-   if not item.is_file():raise RuntimeError('Kandinsky is unavailable; check that its environment, Kohaku worker and F: model drive are available.')
+   if not item.is_file():raise RuntimeError('Kandinsky is unavailable; check the configured environment, model directory and worker.')
   scratch=pathlib.Path(cfg['data_dir'])/'scratch';scratch.mkdir(parents=True,exist_ok=True)
   self.temp=tempfile.TemporaryDirectory(prefix='caption-kandinsky-',dir=str(scratch))
   self.messages=queue.Queue();self.lock=threading.Lock()

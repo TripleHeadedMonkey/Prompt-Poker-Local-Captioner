@@ -7,7 +7,7 @@ A Windows captioning application that reproduces the tested local Qwen image-cap
 1. Scans the image locally for likely text using EasyOCR's CRAFT detector, without using its guessed text as a caption.
 2. If no text is detected, sends the image at a maximum 768-pixel longest edge. It preserves aspect ratio and does not enlarge small images.
 3. If text is detected, sends the original image and up to four detected text-region views to Qwen in **one request**. Small regions are enlarged by Kandinsky ImageSR 2.0 Q8 at creativity 0, then limited to 768 pixels for the detail view.
-4. Writes a Prompt Poker-style caption with the supplied field instructions. Obvious process/check sections and a few recurring absence notices are removed locally.
+4. Writes a Prompt Poker-style caption with the supplied field instructions. Obvious process/check sections, duplicate complete captions and a few recurring absence notices are removed locally.
 5. Saves to a filename you choose and **never overwrites an existing file**.
 
 This is a single-pass, Prompt Poker-**style** implementation. It does not claim to execute every stage, rule gate, evidence ledger or validator in the separate Prompt Poker skill. The text detector can miss lettering or flag non-text. Kandinsky can invent or change tiny details, and Qwen can misread or hallucinate. Review important text against the original image.
