@@ -153,10 +153,8 @@ def gui():
  def run():
   image=path.get().strip()
   if not image:return
-  captions_dir=pathlib.Path(config()['data_dir'])/'captions';captions_dir.mkdir(parents=True,exist_ok=True)
-  target=filedialog.asksaveasfilename(title='Save new caption',initialdir=str(captions_dir),initialfile=pathlib.Path(image).stem+'-qwen.txt',defaultextension='.txt',filetypes=[('Text','*.txt')])
-  if not target:return
-  if pathlib.Path(target).exists():messagebox.showerror('File exists','Choose a new filename; existing files are not overwritten.');return
+  target=pathlib.Path(image).with_suffix('.txt')
+  if target.exists():messagebox.showerror('Caption already exists',f'{target}\n\nExisting files are not overwritten.');return
   button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Captioning locally; this may take a minute.')
   def worker():
    try:
@@ -167,8 +165,7 @@ def gui():
  def batch():
   folder=filedialog.askdirectory(title='Choose the folder of images')
   if not folder:return
-  out=filedialog.askdirectory(title='Choose where to save the captions (existing files are skipped)',initialdir=folder)
-  if not out:return
+  out=folder
   button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Starting folder captioning...')
   def worker():
    try:
