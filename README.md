@@ -33,6 +33,8 @@ For a batch, select **Caption a folder** and choose the image folder. Captions a
 
 During each image, the window shows the current stage and elapsed time, including text scanning, upscaler loading and enlargement when needed, and caption writing. Batches also show a rough remaining-time estimate based on completed captions. Startup and image complexity make times vary.
 
+Press **Cancel** to stop after the current step finishes. The current image is not saved if cancellation happens before its caption is written; captions already saved remain in place. Restarting the folder skips existing captions. A model step already in progress can take some time to finish.
+
 If a matching Qwen server with vision is already listening on `127.0.0.1:8081`, the launcher reuses it. If that port belongs to a different server, it stops and asks you to free the port. The launcher stops only the server process it started when the caption window closes. The app does not expose the server to your network.
 
 ## Reproducibility

@@ -25,7 +25,7 @@ class TestCaption(unittest.TestCase):
    root=pathlib.Path(d);images=root/'images';out=root/'captions';images.mkdir();out.mkdir()
    for name in ('a.jpg','b.png','c.webp','ignore.txt'):(images/name).write_bytes(b'x')
    (out/'a.txt').write_text('original',encoding='utf8')
-   def fake(path,progress,face_crops,text_crops,megapixels):
+   def fake(path,progress,face_crops,text_crops,megapixels,stop):
     if path.name=='b.png':raise RuntimeError('bad image')
     return 'caption',1
    with mock.patch.object(caption,'caption',side_effect=fake):result=caption.caption_folder(images,out)
@@ -36,9 +36,21 @@ class TestCaption(unittest.TestCase):
  def test_folder_forwards_progress_stages(self):
   with tempfile.TemporaryDirectory() as d:
    root=pathlib.Path(d);(root/'one.jpg').write_bytes(b'x');seen=[]
-   def fake(path,progress,face_crops,text_crops,megapixels):progress('Scanning for text');progress('Writing the caption');return 'caption',1
+   def fake(path,progress,face_crops,text_crops,megapixels,stop):progress('Scanning for text');progress('Writing the caption');return 'caption',1
    with mock.patch.object(caption,'caption',side_effect=fake):result=caption.caption_folder(root,root/'out',stage=seen.append)
    self.assertEqual(seen,['Scanning for text','Writing the caption']);self.assertEqual(result['saved'],1)
+ def test_cancel_during_image_keeps_completed_caption_and_stops(self):
+  import threading
+  with tempfile.TemporaryDirectory() as d:
+   root=pathlib.Path(d);out=root/'out';stop=threading.Event()
+   for name in ('a.jpg','b.jpg','c.jpg'):(root/name).write_bytes(b'x')
+   seen=[]
+   def fake(path,progress,face_crops,text_crops,megapixels,event):
+    seen.append(path.name)
+    if path.name=='b.jpg':event.set();caption.check_cancel(event)
+    return 'finished',1
+   with mock.patch.object(caption,'caption',side_effect=fake):result=caption.caption_folder(root,out,stop=stop)
+   self.assertEqual(seen,['a.jpg','b.jpg']);self.assertEqual(result['saved'],1);self.assertEqual(result['remaining'],2);self.assertTrue(result['cancelled']);self.assertTrue((out/'a.txt').exists());self.assertFalse((out/'b.txt').exists())
 class TestInstaller(unittest.TestCase):
  def test_rejects_zip_traversal(self):
   with tempfile.TemporaryDirectory() as d:

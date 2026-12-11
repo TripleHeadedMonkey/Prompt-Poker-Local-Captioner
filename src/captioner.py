@@ -3,6 +3,9 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 FORMAT=ROOT/'caption-format.txt'
 CONFIG_PATH=ROOT/'config.json'
 URL='http://127.0.0.1:8081/v1/chat/completions'
+class Cancelled(Exception):pass
+def check_cancel(stop):
+ if stop is not None and stop.is_set():raise Cancelled()
 def config():
  try:return json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))
  except FileNotFoundError:raise RuntimeError('Run Install.bat first to configure the models and dependencies.')
@@ -97,14 +100,16 @@ class KandinskyUpscaler:
     try:self.proc.wait(timeout=15)
     except subprocess.TimeoutExpired:self.proc.kill();self.proc.wait()
   if hasattr(self,'temp'):self.temp.cleanup()
-def upscale_detail(image,progress=lambda stage:None,kind='text'):
+def upscale_detail(image,progress=lambda stage:None,kind='text',stop=None):
  global _upscaler
  if _upscaler is None:
   progress('Loading the image upscaler')
   _upscaler=KandinskyUpscaler();atexit.register(_upscaler.close)
+ check_cancel(stop)
  progress('Enlarging '+kind+' details')
  return _upscaler.enlarge(image)
-def caption(image,progress=lambda stage:None,face_crops=True,text_crops=True,megapixels=0.589824):
+def caption(image,progress=lambda stage:None,face_crops=True,text_crops=True,megapixels=0.589824,stop=None):
+ check_cancel(stop)
  p=pathlib.Path(image);ext=p.suffix.lower(); mime={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'}.get(ext)
  if not mime:raise ValueError('Choose a JPEG, PNG, or WebP image.')
  start=time.time()
@@ -115,23 +120,26 @@ def caption(image,progress=lambda stage:None,face_crops=True,text_crops=True,meg
  with Image.open(p) as src:
   oriented=ImageOps.exif_transpose(src).copy();has_alpha=oriented.mode in ('RGBA','LA') or 'transparency' in oriented.info
   im=oriented.convert('RGB')
- boxes=[]
+ check_cancel(stop);boxes=[]
  if text_crops:
   progress('Scanning for text');detector=text_detector()
   horizontal,free=detector.detect(cv2.cvtColor(np.asarray(im),cv2.COLOR_RGB2BGR))
   for x1,x2,y1,y2 in horizontal[0]: boxes.append((x1,y1,x2,y2))
   for poly in free[0]:
    xs=[v[0] for v in poly];ys=[v[1] for v in poly];boxes.append((min(xs),min(ys),max(xs),max(ys)))
- faces=[]
+ check_cancel(stop);faces=[]
  if face_crops:progress('Scanning for faces');faces=face_boxes(im)
+ check_cancel(stop)
  def image_url(img):
   import io
   b=io.BytesIO();img.save(b,format='PNG');return 'data:image/png;base64,'+base64.b64encode(b.getvalue()).decode('ascii')
  if boxes:
   content=[{'type':'text','text':'The first image is the complete original scene. The following images are enlarged details of detected text regions from that same still image. Use them to read visible lettering. Produce one caption of the original scene, transcribing exact words only when recognizable; do not describe the detail views or duplicate subjects.'},{'type':'image_url','image_url':{'url':image_url(im)}}]
   for x1,y1,x2,y2 in boxes[:4]:
+   check_cancel(stop)
    pad=max(x2-x1,y2-y1)*0.5; crop=im.crop((max(0,int(x1-pad)),max(0,int(y1-pad)),min(im.width,int(x2+pad)),min(im.height,int(y2+pad))))
-   if max(crop.size)<768:crop=upscale_detail(crop,progress)
+   if max(crop.size)<768:crop=upscale_detail(crop,progress,stop=stop)
+   check_cancel(stop)
    crop.thumbnail((768,768),Image.Resampling.LANCZOS)
    content.append({'type':'image_url','image_url':{'url':image_url(crop)}})
   endpoint=URL
@@ -157,13 +165,16 @@ def caption(image,progress=lambda stage:None,face_crops=True,text_crops=True,meg
  if faces:
   content.append({'type':'text','text':'The following images are enlarged face details from the same original still. Use these only as supporting visual evidence, not as separate people; do not invent unseen features.'})
   for box in faces:
+   check_cancel(stop)
    crop=im.crop(box)
-   if max(crop.size)<768:crop=upscale_detail(crop,progress,'face')
+   if max(crop.size)<768:crop=upscale_detail(crop,progress,'face',stop)
+   check_cancel(stop)
    crop.thumbnail((768,768),Image.Resampling.LANCZOS)
    content.append({'type':'image_url','image_url':{'url':image_url(crop)}})
  rules=FORMAT.read_text(encoding='utf-8-sig');body={'model':'local','messages':[{'role':'system','content':rules},{'role':'user','content':content}],'max_tokens':3500,'thinking_budget_tokens':512,'temperature':0.2};req=urllib.request.Request(endpoint,json.dumps(body).encode('utf8'),{'Content-Type':'application/json'})
- progress('Writing the caption');
+ check_cancel(stop);progress('Writing the caption');
  with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=240) as r:d=json.load(r)
+ check_cancel(stop)
  choice=d['choices'][0];result=choice['message'].get('content','').strip()
  if choice['finish_reason']!='stop' or not result:raise RuntimeError('The model did not complete the caption; no output was saved.')
  # Remove standalone or trailing absence notices without deleting surrounding visual facts.
@@ -187,16 +198,17 @@ def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None,sta
   target=output_folder/(image.stem+'.txt');progress(index,len(images),image.name)
   if target.exists():skipped+=1;processed+=1;continue
   try:
-   text,seconds=caption(image,stage,face_crops,text_crops,megapixels);write_new(target,text);done+=1
+   text,seconds=caption(image,stage,face_crops,text_crops,megapixels,stop);check_cancel(stop);write_new(target,text);done+=1
    remaining=sum(not (output_folder/(p.stem+'.txt')).exists() for p in images[index:]);on_saved(seconds,remaining)
+  except Cancelled:break
   except FileExistsError:skipped+=1
   except Exception as exc:errors.append((image.name,str(exc)))
   processed+=1
- return {'saved':done,'skipped':skipped,'errors':errors,'remaining':len(images)-processed}
+ return {'saved':done,'skipped':skipped,'errors':errors,'remaining':len(images)-processed,'cancelled':bool(stop and stop.is_set())}
 def gui():
  import tkinter as tk
  from tkinter import ttk,filedialog,messagebox
- root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x610');path=tk.StringVar();status=tk.StringVar(value='Choose an image or a folder of images.');detail=tk.StringVar(value='');started=[None];stage_name=[''];estimate=[''];face_enabled=tk.BooleanVar(value=True);text_enabled=tk.BooleanVar(value=True);full_size=tk.BooleanVar(value=False);mp_value=tk.StringVar(value='0.589824')
+ root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x640');path=tk.StringVar();status=tk.StringVar(value='Choose an image or a folder of images.');detail=tk.StringVar(value='');started=[None];stage_name=[''];estimate=[''];face_enabled=tk.BooleanVar(value=True);text_enabled=tk.BooleanVar(value=True);full_size=tk.BooleanVar(value=False);mp_value=tk.StringVar(value='0.589824');cancel_event=threading.Event()
  ttk.Label(root,text='Image to caption').pack(anchor='w',padx=15,pady=(16,4)); row=ttk.Frame(root);row.pack(fill='x',padx=15);ttk.Entry(row,textvariable=path).pack(side='left',fill='x',expand=True);ttk.Button(row,text='Choose image',command=lambda:path.set(filedialog.askopenfilename(filetypes=[('Images','*.jpg *.jpeg *.png *.webp')]))).pack(side='left',padx=8)
  face_check=ttk.Checkbutton(root,text='Include enhanced face crops (slower)',variable=face_enabled);face_check.pack(anchor='w',padx=15,pady=(6,0))
  text_check=ttk.Checkbutton(root,text='Include enhanced text crops (slower)',variable=text_enabled);text_check.pack(anchor='w',padx=15)
@@ -219,11 +231,12 @@ def gui():
   if target.exists():messagebox.showerror('Caption already exists',f'{target}\n\nExisting files are not overwritten.');return
   try:mp=get_mp()
   except ValueError as exc:messagebox.showerror('Invalid image size',str(exc));return
-  use_faces=face_enabled.get();use_text=text_enabled.get();button.configure(state='disabled');batch_button.configure(state='disabled');face_check.configure(state='disabled');text_check.configure(state='disabled');status.set('Captioning image');started[0]=time.monotonic();stage_name[0]='Preparing image';estimate[0]=''
+  cancel_event.clear();cancel_button.configure(state='normal');use_faces=face_enabled.get();use_text=text_enabled.get();button.configure(state='disabled');batch_button.configure(state='disabled');face_check.configure(state='disabled');text_check.configure(state='disabled');status.set('Captioning image');started[0]=time.monotonic();stage_name[0]='Preparing image';estimate[0]=''
   def worker():
    try:
-    text,seconds=caption(image,set_stage,use_faces,use_text,mp);write_new(target,text);root.after(0,lambda:(started.__setitem__(0,None),detail.set(''),status.set(f'Saved in {seconds} seconds: {target}'),button.configure(state='normal'),batch_button.configure(state='normal'),face_check.configure(state='normal'),text_check.configure(state='normal')))
-   except Exception as exc:root.after(0,lambda e=str(exc):(started.__setitem__(0,None),detail.set(''),status.set('Captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),face_check.configure(state='normal'),text_check.configure(state='normal'),messagebox.showerror('Captioning failed',e)))
+    text,seconds=caption(image,set_stage,use_faces,use_text,mp,cancel_event);check_cancel(cancel_event);write_new(target,text);root.after(0,lambda:(started.__setitem__(0,None),detail.set(''),status.set(f'Saved in {seconds} seconds: {target}'),button.configure(state='normal'),batch_button.configure(state='normal'),face_check.configure(state='normal'),text_check.configure(state='normal'),cancel_button.configure(state='disabled')))
+   except Cancelled:root.after(0,lambda:(started.__setitem__(0,None),detail.set(''),status.set('Cancelled. No caption was saved for this image.'),button.configure(state='normal'),batch_button.configure(state='normal'),face_check.configure(state='normal'),text_check.configure(state='normal'),cancel_button.configure(state='disabled')))
+   except Exception as exc:root.after(0,lambda e=str(exc):(started.__setitem__(0,None),detail.set(''),status.set('Captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),face_check.configure(state='normal'),text_check.configure(state='normal'),cancel_button.configure(state='disabled'),messagebox.showerror('Captioning failed',e)))
   threading.Thread(target=worker,daemon=True).start()
  button=ttk.Button(root,text='Create caption',command=run);button.pack(anchor='w',padx=15,pady=6)
  def batch():
@@ -231,7 +244,7 @@ def gui():
   if not folder:return
   try:mp=get_mp()
   except ValueError as exc:messagebox.showerror('Invalid image size',str(exc));return
-  out=folder;use_faces=face_enabled.get();use_text=text_enabled.get()
+  out=folder;use_faces=face_enabled.get();use_text=text_enabled.get();cancel_event.clear();cancel_button.configure(state='normal')
   button.configure(state='disabled');batch_button.configure(state='disabled');face_check.configure(state='disabled');text_check.configure(state='disabled');status.set('Starting folder captioning...');estimate[0]=''
   def worker():
    try:
@@ -240,15 +253,18 @@ def gui():
     def saved(seconds,remaining):
      times.append(seconds);minutes=round(sum(times)/len(times)*remaining/60,1)
      root.after(0,lambda m=minutes:estimate.__setitem__(0,f' · about {m:g} minutes left (estimate)'))
-    result=caption_folder(folder,out,update,stage=set_stage,on_saved=saved,face_crops=use_faces,text_crops=use_text,megapixels=mp)
+    result=caption_folder(folder,out,update,stop=cancel_event,stage=set_stage,on_saved=saved,face_crops=use_faces,text_crops=use_text,megapixels=mp)
     def finished():
-     started[0]=None;detail.set('');button.configure(state='normal');batch_button.configure(state='normal');face_check.configure(state='normal');text_check.configure(state='normal')
-     status.set(f"Finished: {result['saved']} saved, {result['skipped']} skipped, {len(result['errors'])} failed.")
+     started[0]=None;detail.set('');button.configure(state='normal');batch_button.configure(state='normal');face_check.configure(state='normal');text_check.configure(state='normal');cancel_button.configure(state='disabled')
+     label='Cancelled' if result['cancelled'] else 'Finished';status.set(f"{label}: {result['saved']} saved, {result['skipped']} skipped, {len(result['errors'])} failed, {result['remaining']} remaining.")
      if result['errors']:messagebox.showwarning('Some images failed','\n'.join(f'{name}: {error}' for name,error in result['errors'][:10]))
     root.after(0,finished)
-   except Exception as exc:root.after(0,lambda e=str(exc):(started.__setitem__(0,None),detail.set(''),status.set('Folder captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),face_check.configure(state='normal'),text_check.configure(state='normal'),messagebox.showerror('Folder captioning failed',e)))
+   except Exception as exc:root.after(0,lambda e=str(exc):(started.__setitem__(0,None),detail.set(''),status.set('Folder captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),face_check.configure(state='normal'),text_check.configure(state='normal'),cancel_button.configure(state='disabled'),messagebox.showerror('Folder captioning failed',e)))
   threading.Thread(target=worker,daemon=True).start()
  batch_button=ttk.Button(root,text='Caption a folder',command=batch);batch_button.pack(anchor='w',padx=15,pady=6)
+ def cancel():
+  cancel_event.set();cancel_button.configure(state='disabled');status.set('Cancelling after the current step finishes...')
+ cancel_button=ttk.Button(root,text='Cancel',command=cancel,state='disabled');cancel_button.pack(anchor='w',padx=15,pady=6)
  root.mainloop()
 if __name__=='__main__':
  parser=argparse.ArgumentParser();parser.add_argument('--image');parser.add_argument('--output');parser.add_argument('--no-face-crops',action='store_true');parser.add_argument('--no-text-crops',action='store_true');parser.add_argument('--megapixels',type=float,default=.589824);parser.add_argument('--full-size',action='store_true');args=parser.parse_args()
