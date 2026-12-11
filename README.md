@@ -29,6 +29,8 @@ This is a single-pass, Prompt Poker-**style** implementation. It does not claim 
 
 For a batch, select **Caption a folder** and choose the image folder. Captions are saved beside the images, using the image's base name with a `.txt` extension. Existing caption files are skipped, including images sharing the same base name. JPEG, PNG and WebP files directly in the selected folder are processed, one at a time; subfolders are not scanned. The model server, text detector and upscaler (when needed) are reused while the window remains open; Qwen may still load model components on demand. The window reports progress, skipped files and failures. Keep it open until the batch finishes; if interrupted, rerun it to skip captions already saved.
 
+During each image, the window shows the current stage and elapsed time, including text scanning, upscaler loading and enlargement when needed, and caption writing. Startup and image complexity make times vary.
+
 If a matching Qwen server with vision is already listening on `127.0.0.1:8081`, the launcher reuses it. If that port belongs to a different server, it stops and asks you to free the port. The launcher stops only the server process it started when the caption window closes. The app does not expose the server to your network.
 
 ## Reproducibility

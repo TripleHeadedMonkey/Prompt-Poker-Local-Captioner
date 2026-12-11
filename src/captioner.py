@@ -78,12 +78,14 @@ class KandinskyUpscaler:
     try:self.proc.wait(timeout=15)
     except subprocess.TimeoutExpired:self.proc.kill();self.proc.wait()
   if hasattr(self,'temp'):self.temp.cleanup()
-def upscale_detail(image):
+def upscale_detail(image,progress=lambda stage:None):
  global _upscaler
  if _upscaler is None:
+  progress('Loading the image upscaler')
   _upscaler=KandinskyUpscaler();atexit.register(_upscaler.close)
+ progress('Enlarging text details')
  return _upscaler.enlarge(image)
-def caption(image):
+def caption(image,progress=lambda stage:None):
  p=pathlib.Path(image);ext=p.suffix.lower(); mime={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'}.get(ext)
  if not mime:raise ValueError('Choose a JPEG, PNG, or WebP image.')
  start=time.time()
@@ -94,7 +96,7 @@ def caption(image):
  with Image.open(p) as src:
   oriented=ImageOps.exif_transpose(src).copy();has_alpha=oriented.mode in ('RGBA','LA') or 'transparency' in oriented.info
   im=oriented.convert('RGB')
- detector=text_detector()
+ progress('Scanning for text');detector=text_detector()
  horizontal,free=detector.detect(cv2.cvtColor(np.asarray(im),cv2.COLOR_RGB2BGR)); boxes=[]
  for x1,x2,y1,y2 in horizontal[0]: boxes.append((x1,y1,x2,y2))
  for poly in free[0]:
@@ -106,7 +108,7 @@ def caption(image):
   content=[{'type':'text','text':'The first image is the complete original scene. The following images are enlarged details of detected text regions from that same still image. Use them to read visible lettering. Produce one caption of the original scene, transcribing exact words only when recognizable; do not describe the detail views or duplicate subjects.'},{'type':'image_url','image_url':{'url':image_url(im)}}]
   for x1,y1,x2,y2 in boxes[:4]:
    pad=max(x2-x1,y2-y1)*0.5; crop=im.crop((max(0,int(x1-pad)),max(0,int(y1-pad)),min(im.width,int(x2+pad)),min(im.height,int(y2+pad))))
-   if max(crop.size)<768:crop=upscale_detail(crop)
+   if max(crop.size)<768:crop=upscale_detail(crop,progress)
    crop.thumbnail((768,768),Image.Resampling.LANCZOS)
    content.append({'type':'image_url','image_url':{'url':image_url(crop)}})
   endpoint=URL
@@ -122,6 +124,7 @@ def caption(image):
   else:encoded=base64.b64encode(p.read_bytes()).decode('ascii')
   content=[{'type':'text','text':'Caption this still image using the requested labeled fields.'},{'type':'image_url','image_url':{'url':'data:'+mime+';base64,'+encoded}}];endpoint=URL
  rules=FORMAT.read_text(encoding='utf-8-sig');body={'model':'local','messages':[{'role':'system','content':rules},{'role':'user','content':content}],'max_tokens':3500,'thinking_budget_tokens':512,'temperature':0.2};req=urllib.request.Request(endpoint,json.dumps(body).encode('utf8'),{'Content-Type':'application/json'})
+ progress('Writing the caption');
  with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=240) as r:d=json.load(r)
  choice=d['choices'][0];result=choice['message'].get('content','').strip()
  if choice['finish_reason']!='stop' or not result:raise RuntimeError('The model did not complete the caption; no output was saved.')
@@ -135,7 +138,7 @@ def caption(image):
 def write_new(path,text):
  p=pathlib.Path(path);p.parent.mkdir(parents=True,exist_ok=True)
  with p.open('x',encoding='utf8') as f:f.write(text+'\n')
-def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None):
+def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None,stage=lambda message:None):
  folder=pathlib.Path(folder);output_folder=pathlib.Path(output_folder)
  if not folder.is_dir():raise ValueError('Choose an existing image folder.')
  images=sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png','.webp')),key=lambda p:p.name.casefold())
@@ -146,7 +149,7 @@ def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None):
   target=output_folder/(image.stem+'.txt');progress(index,len(images),image.name)
   if target.exists():skipped+=1;processed+=1;continue
   try:
-   text,_=caption(image);write_new(target,text);done+=1
+   text,_=caption(image,stage);write_new(target,text);done+=1
   except FileExistsError:skipped+=1
   except Exception as exc:errors.append((image.name,str(exc)))
   processed+=1
@@ -154,19 +157,24 @@ def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None):
 def gui():
  import tkinter as tk
  from tkinter import ttk,filedialog,messagebox
- root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x470');path=tk.StringVar();status=tk.StringVar(value='Choose an image or a folder of images.')
+ root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x500');path=tk.StringVar();status=tk.StringVar(value='Choose an image or a folder of images.');detail=tk.StringVar(value='');started=[None];stage_name=['']
  ttk.Label(root,text='Image to caption').pack(anchor='w',padx=15,pady=(16,4)); row=ttk.Frame(root);row.pack(fill='x',padx=15);ttk.Entry(row,textvariable=path).pack(side='left',fill='x',expand=True);ttk.Button(row,text='Choose image',command=lambda:path.set(filedialog.askopenfilename(filetypes=[('Images','*.jpg *.jpeg *.png *.webp')]))).pack(side='left',padx=8)
- ttk.Label(root,textvariable=status,wraplength=640).pack(anchor='w',padx=15,pady=18); info=tk.Text(root,height=8,wrap='word');info.pack(fill='both',expand=True,padx=15,pady=5);info.insert('1.0','A local scan looks for text. If it finds likely lettering, Kandinsky enlarges small details and Qwen receives them with the original image in one request. The first upscaler load can take several minutes. Otherwise images are limited to a 768-pixel longest edge. Existing captions are never overwritten.');info.configure(state='disabled')
+ ttk.Label(root,textvariable=status,wraplength=640).pack(anchor='w',padx=15,pady=(12,2));ttk.Label(root,textvariable=detail,wraplength=640).pack(anchor='w',padx=15,pady=(0,8)); info=tk.Text(root,height=8,wrap='word');info.pack(fill='both',expand=True,padx=15,pady=5);info.insert('1.0','A local scan looks for text. If it finds likely lettering, Kandinsky enlarges small details and Qwen receives them with the original image in one request. The first upscaler load can take several minutes. Otherwise images are limited to a 768-pixel longest edge. Existing captions are never overwritten.');info.configure(state='disabled')
+ def set_stage(message):root.after(0,lambda m=message:stage_name.__setitem__(0,m))
+ def refresh():
+  if started[0] is not None:detail.set(f'{stage_name[0]} · {int(time.monotonic()-started[0])} seconds elapsed')
+  root.after(1000,refresh)
+ refresh()
  def run():
   image=path.get().strip()
   if not image:return
   target=pathlib.Path(image).with_suffix('.txt')
   if target.exists():messagebox.showerror('Caption already exists',f'{target}\n\nExisting files are not overwritten.');return
-  button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Captioning locally; this may take a minute.')
+  button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Captioning image');started[0]=time.monotonic();stage_name[0]='Preparing image'
   def worker():
    try:
-    text,seconds=caption(image);write_new(target,text);root.after(0,lambda:(status.set(f'Saved in {seconds} seconds: {target}'),button.configure(state='normal'),batch_button.configure(state='normal')))
-   except Exception as exc:root.after(0,lambda e=str(exc):(status.set('Captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),messagebox.showerror('Captioning failed',e)))
+    text,seconds=caption(image,set_stage);write_new(target,text);root.after(0,lambda:(started.__setitem__(0,None),detail.set(''),status.set(f'Saved in {seconds} seconds: {target}'),button.configure(state='normal'),batch_button.configure(state='normal')))
+   except Exception as exc:root.after(0,lambda e=str(exc):(started.__setitem__(0,None),detail.set(''),status.set('Captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),messagebox.showerror('Captioning failed',e)))
   threading.Thread(target=worker,daemon=True).start()
  button=ttk.Button(root,text='Create caption',command=run);button.pack(anchor='w',padx=15,pady=6)
  def batch():
@@ -176,14 +184,14 @@ def gui():
   button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Starting folder captioning...')
   def worker():
    try:
-    def update(i,total,name):root.after(0,lambda:status.set(f'Image {i} of {total}: {name}'))
-    result=caption_folder(folder,out,update)
+    def update(i,total,name):root.after(0,lambda:(status.set(f'Image {i} of {total}: {name}'),started.__setitem__(0,time.monotonic()),stage_name.__setitem__(0,'Preparing image')))
+    result=caption_folder(folder,out,update,stage=set_stage)
     def finished():
-     button.configure(state='normal');batch_button.configure(state='normal')
+     started[0]=None;detail.set('');button.configure(state='normal');batch_button.configure(state='normal')
      status.set(f"Finished: {result['saved']} saved, {result['skipped']} skipped, {len(result['errors'])} failed.")
      if result['errors']:messagebox.showwarning('Some images failed','\n'.join(f'{name}: {error}' for name,error in result['errors'][:10]))
     root.after(0,finished)
-   except Exception as exc:root.after(0,lambda e=str(exc):(status.set('Folder captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),messagebox.showerror('Folder captioning failed',e)))
+   except Exception as exc:root.after(0,lambda e=str(exc):(started.__setitem__(0,None),detail.set(''),status.set('Folder captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),messagebox.showerror('Folder captioning failed',e)))
   threading.Thread(target=worker,daemon=True).start()
  batch_button=ttk.Button(root,text='Caption a folder',command=batch);batch_button.pack(anchor='w',padx=15,pady=6)
  root.mainloop()

@@ -25,7 +25,7 @@ class TestCaption(unittest.TestCase):
    root=pathlib.Path(d);images=root/'images';out=root/'captions';images.mkdir();out.mkdir()
    for name in ('a.jpg','b.png','c.webp','ignore.txt'):(images/name).write_bytes(b'x')
    (out/'a.txt').write_text('original',encoding='utf8')
-   def fake(path):
+   def fake(path,progress):
     if path.name=='b.png':raise RuntimeError('bad image')
     return 'caption',1
    with mock.patch.object(caption,'caption',side_effect=fake):result=caption.caption_folder(images,out)
