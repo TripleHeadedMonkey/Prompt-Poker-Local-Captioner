@@ -33,6 +33,22 @@ def remove_duplicate_caption(text):
    while end and (not lines[end-1].strip() or re.match(r'^\s*#+\s*Caption\s+Fields\s*$',lines[end-1],re.I)):end-=1
    return '\n'.join(lines[:end]).rstrip()
  return text
+def remove_self_edit_notes(text):
+ # Remove recognisable first-person editing or rule-check notes, including
+ # notes appended to a caption line. Resume at the next caption field.
+ field=re.compile(r'^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:Mode|Era|Theme|Fashion|Additional Tags|Scene|Subjects|Objects|Relationships|Geometry|Materials and Colour|Lighting|Text and UI|Visible Effects|Prompt)(?:\*\*)?\s*(?::(?:\*\*)?|$)',re.I)
+ marker=re.compile(r'(?i)(?:\bwait\s*[-—–:]\s*(?=.{0,200}\b(?:rule|i\s+(?:wrote|said|used|need|should)|check|fix|omit)\b)|\b(?:i\s+(?:wrote|need to|should|must|will|forgot)|let me (?:check|fix|remove|review)|(?:the\s+)?(?:omissions?|output|captioning)\s+rule\s+(?:says|requires|states)|(?:final|self)[ -]?check\s*:|fix\s*:\s*["“]|check\s+["“]))')
+ output=[];discard=False
+ for line in text.splitlines():
+  if discard and field.match(line):discard=False
+  if discard:continue
+  match=marker.search(line)
+  if match:
+   before=line[:match.start()].rstrip()
+   if before:output.append(before)
+   discard=True
+  else:output.append(line)
+ return '\n'.join(output).strip()
 KANDINSKY_WORKER=ROOT/'src'/'kandinsky_worker.py'
 _upscaler=None
 _detector=None
@@ -182,7 +198,8 @@ def caption(image,progress=lambda stage:None,face_crops=True,text_crops=True,meg
  result=re.sub(r'(?i),\s*(?:with\s+)?no\s+visible\s+(?:text|writing|lettering)(?:\s+or\s+(?:interface|ui))?(?=[.!?])','',result)
  result=re.sub(r'(?i),\s*(?:though|although)\s+the\s+source\s+itself\s+is\s+not\s+visible(?:\s+in\s+(?:the\s+)?(?:frame|image))?(?=[.!?])','',result)
  result=re.sub(r'(?im)^\s*(?:there\s+(?:is|are)\s+)?no\s+(?:visible|legible|readable)\s+(?:text|writing|lettering|interface|ui)(?:\s+or\s+(?:interface|ui|writing|text))?\s*[.!]?\s*$','',result)
- result=remove_duplicate_caption(remove_process_sections(result))
+ result=remove_duplicate_caption(remove_self_edit_notes(remove_process_sections(result)))
+ if not result:raise RuntimeError('The model returned only process notes; no caption was saved. Please retry.')
  return result,round(time.time()-start,1)
 def write_new(path,text):
  p=pathlib.Path(path);p.parent.mkdir(parents=True,exist_ok=True)

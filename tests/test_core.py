@@ -20,6 +20,15 @@ class TestCaption(unittest.TestCase):
   s='# Caption Fields\n**Mode**\nphoto\n**Prompt**\nfirst\n\n# Caption Fields\n**Mode**\nphoto\n**Prompt**\nsecond';r=caption.remove_duplicate_caption(s);self.assertIn('first',r);self.assertNotIn('second',r);self.assertEqual(r.count('# Caption Fields'),1)
  def test_keeps_single_caption(self):
   s='Mode: photo\nPrompt: A house.';self.assertEqual(caption.remove_duplicate_caption(s),s)
+ def test_removes_leaked_wait_notes_after_caption(self):
+  s='Prompt: A room.\n\nWait — the omissions rule says never write absence. I wrote "exposing" which is fine. Check "no hard shadows" — that is an absence statement. Fix: "soft daylight." Remove the clause. Also check Text and UI — no lettering, omit. Good.'
+  self.assertEqual(caption.remove_self_edit_notes(s),'Prompt: A room.')
+ def test_removes_inline_note_and_resumes_at_field(self):
+  s='Lighting: Soft daylight. Wait — the rule says I should omit absences.\nMore notes.\nPrompt: A room.'
+  self.assertEqual(caption.remove_self_edit_notes(s),'Lighting: Soft daylight.\nPrompt: A room.')
+ def test_keeps_legitimate_visible_checkered_pattern(self):
+  s='Scene: A checked shirt and a checkered tablecloth.\nPrompt: A person wearing a checked shirt.'
+  self.assertEqual(caption.remove_self_edit_notes(s),s)
  def test_folder_skips_existing_continues_after_failure(self):
   with tempfile.TemporaryDirectory() as d:
    root=pathlib.Path(d);images=root/'images';out=root/'captions';images.mkdir();out.mkdir()
