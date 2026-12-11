@@ -33,6 +33,12 @@ class TestCaption(unittest.TestCase):
  def test_folder_rejects_empty_directory(self):
   with tempfile.TemporaryDirectory() as d:
    with self.assertRaises(ValueError):caption.caption_folder(d,pathlib.Path(d)/'output')
+ def test_folder_forwards_progress_stages(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=pathlib.Path(d);(root/'one.jpg').write_bytes(b'x');seen=[]
+   def fake(path,progress):progress('Scanning for text');progress('Writing the caption');return 'caption',1
+   with mock.patch.object(caption,'caption',side_effect=fake):result=caption.caption_folder(root,root/'out',stage=seen.append)
+   self.assertEqual(seen,['Scanning for text','Writing the caption']);self.assertEqual(result['saved'],1)
 class TestInstaller(unittest.TestCase):
  def test_rejects_zip_traversal(self):
   with tempfile.TemporaryDirectory() as d:

@@ -138,7 +138,7 @@ def caption(image,progress=lambda stage:None):
 def write_new(path,text):
  p=pathlib.Path(path);p.parent.mkdir(parents=True,exist_ok=True)
  with p.open('x',encoding='utf8') as f:f.write(text+'\n')
-def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None,stage=lambda message:None):
+def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None,stage=lambda message:None,on_saved=lambda seconds,remaining:None):
  folder=pathlib.Path(folder);output_folder=pathlib.Path(output_folder)
  if not folder.is_dir():raise ValueError('Choose an existing image folder.')
  images=sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png','.webp')),key=lambda p:p.name.casefold())
@@ -149,7 +149,8 @@ def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None,sta
   target=output_folder/(image.stem+'.txt');progress(index,len(images),image.name)
   if target.exists():skipped+=1;processed+=1;continue
   try:
-   text,_=caption(image,stage);write_new(target,text);done+=1
+   text,seconds=caption(image,stage);write_new(target,text);done+=1
+   remaining=sum(not (output_folder/(p.stem+'.txt')).exists() for p in images[index:]);on_saved(seconds,remaining)
   except FileExistsError:skipped+=1
   except Exception as exc:errors.append((image.name,str(exc)))
   processed+=1
@@ -157,12 +158,12 @@ def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None,sta
 def gui():
  import tkinter as tk
  from tkinter import ttk,filedialog,messagebox
- root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x500');path=tk.StringVar();status=tk.StringVar(value='Choose an image or a folder of images.');detail=tk.StringVar(value='');started=[None];stage_name=['']
+ root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x500');path=tk.StringVar();status=tk.StringVar(value='Choose an image or a folder of images.');detail=tk.StringVar(value='');started=[None];stage_name=[''];estimate=['']
  ttk.Label(root,text='Image to caption').pack(anchor='w',padx=15,pady=(16,4)); row=ttk.Frame(root);row.pack(fill='x',padx=15);ttk.Entry(row,textvariable=path).pack(side='left',fill='x',expand=True);ttk.Button(row,text='Choose image',command=lambda:path.set(filedialog.askopenfilename(filetypes=[('Images','*.jpg *.jpeg *.png *.webp')]))).pack(side='left',padx=8)
  ttk.Label(root,textvariable=status,wraplength=640).pack(anchor='w',padx=15,pady=(12,2));ttk.Label(root,textvariable=detail,wraplength=640).pack(anchor='w',padx=15,pady=(0,8)); info=tk.Text(root,height=8,wrap='word');info.pack(fill='both',expand=True,padx=15,pady=5);info.insert('1.0','A local scan looks for text. If it finds likely lettering, Kandinsky enlarges small details and Qwen receives them with the original image in one request. The first upscaler load can take several minutes. Otherwise images are limited to a 768-pixel longest edge. Existing captions are never overwritten.');info.configure(state='disabled')
  def set_stage(message):root.after(0,lambda m=message:stage_name.__setitem__(0,m))
  def refresh():
-  if started[0] is not None:detail.set(f'{stage_name[0]} · {int(time.monotonic()-started[0])} seconds elapsed')
+  if started[0] is not None:detail.set(f'{stage_name[0]} · {int(time.monotonic()-started[0])} seconds elapsed{estimate[0]}')
   root.after(1000,refresh)
  refresh()
  def run():
@@ -170,7 +171,7 @@ def gui():
   if not image:return
   target=pathlib.Path(image).with_suffix('.txt')
   if target.exists():messagebox.showerror('Caption already exists',f'{target}\n\nExisting files are not overwritten.');return
-  button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Captioning image');started[0]=time.monotonic();stage_name[0]='Preparing image'
+  button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Captioning image');started[0]=time.monotonic();stage_name[0]='Preparing image';estimate[0]=''
   def worker():
    try:
     text,seconds=caption(image,set_stage);write_new(target,text);root.after(0,lambda:(started.__setitem__(0,None),detail.set(''),status.set(f'Saved in {seconds} seconds: {target}'),button.configure(state='normal'),batch_button.configure(state='normal')))
@@ -181,11 +182,15 @@ def gui():
   folder=filedialog.askdirectory(title='Choose the folder of images')
   if not folder:return
   out=folder
-  button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Starting folder captioning...')
+  button.configure(state='disabled');batch_button.configure(state='disabled');status.set('Starting folder captioning...');estimate[0]=''
   def worker():
    try:
     def update(i,total,name):root.after(0,lambda:(status.set(f'Image {i} of {total}: {name}'),started.__setitem__(0,time.monotonic()),stage_name.__setitem__(0,'Preparing image')))
-    result=caption_folder(folder,out,update,stage=set_stage)
+    times=[]
+    def saved(seconds,remaining):
+     times.append(seconds);minutes=round(sum(times)/len(times)*remaining/60,1)
+     root.after(0,lambda m=minutes:estimate.__setitem__(0,f' · about {m:g} minutes left (estimate)'))
+    result=caption_folder(folder,out,update,stage=set_stage,on_saved=saved)
     def finished():
      started[0]=None;detail.set('');button.configure(state='normal');batch_button.configure(state='normal')
      status.set(f"Finished: {result['saved']} saved, {result['skipped']} skipped, {len(result['errors'])} failed.")
