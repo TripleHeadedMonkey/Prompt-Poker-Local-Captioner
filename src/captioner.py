@@ -187,19 +187,20 @@ def caption(image,progress=lambda stage:None,face_crops=True,text_crops=True,meg
 def write_new(path,text):
  p=pathlib.Path(path);p.parent.mkdir(parents=True,exist_ok=True)
  with p.open('x',encoding='utf8') as f:f.write(text+'\n')
-def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None,stage=lambda message:None,on_saved=lambda seconds,remaining:None,face_crops=True,text_crops=True,megapixels=0.589824):
+def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None,stage=lambda message:None,on_saved=lambda seconds,remaining:None,face_crops=True,text_crops=True,megapixels=0.589824,include_subfolders=False):
  folder=pathlib.Path(folder);output_folder=pathlib.Path(output_folder)
  if not folder.is_dir():raise ValueError('Choose an existing image folder.')
- images=sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png','.webp')),key=lambda p:p.name.casefold())
+ candidates=folder.rglob('*') if include_subfolders else folder.iterdir()
+ images=sorted((p for p in candidates if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png','.webp')),key=lambda p:str(p.relative_to(folder)).casefold())
  if not images:raise ValueError('No JPEG, PNG or WebP images found in that folder.')
  output_folder.mkdir(parents=True,exist_ok=True);done=skipped=0;errors=[];processed=0
  for index,image in enumerate(images,1):
   if stop and stop.is_set():break
-  target=output_folder/(image.stem+'.txt');progress(index,len(images),image.name)
+  target=output_folder/image.relative_to(folder).with_suffix('.txt');progress(index,len(images),str(image.relative_to(folder)))
   if target.exists():skipped+=1;processed+=1;continue
   try:
    text,seconds=caption(image,stage,face_crops,text_crops,megapixels,stop);check_cancel(stop);write_new(target,text);done+=1
-   remaining=sum(not (output_folder/(p.stem+'.txt')).exists() for p in images[index:]);on_saved(seconds,remaining)
+   remaining=sum(not (output_folder/p.relative_to(folder).with_suffix('.txt')).exists() for p in images[index:]);on_saved(seconds,remaining)
   except Cancelled:break
   except FileExistsError:skipped+=1
   except Exception as exc:errors.append((image.name,str(exc)))
@@ -208,10 +209,11 @@ def caption_folder(folder,output_folder,progress=lambda *args:None,stop=None,sta
 def gui():
  import tkinter as tk
  from tkinter import ttk,filedialog,messagebox
- root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x640');path=tk.StringVar();status=tk.StringVar(value='Choose an image or a folder of images.');detail=tk.StringVar(value='');started=[None];stage_name=[''];estimate=[''];face_enabled=tk.BooleanVar(value=True);text_enabled=tk.BooleanVar(value=True);full_size=tk.BooleanVar(value=False);mp_value=tk.StringVar(value='0.589824');cancel_event=threading.Event()
+ root=tk.Tk();root.title('Qwen Image Caption');root.geometry('680x680');path=tk.StringVar();status=tk.StringVar(value='Choose an image or a folder of images.');detail=tk.StringVar(value='');started=[None];stage_name=[''];estimate=[''];face_enabled=tk.BooleanVar(value=True);text_enabled=tk.BooleanVar(value=True);subfolders_enabled=tk.BooleanVar(value=False);full_size=tk.BooleanVar(value=False);mp_value=tk.StringVar(value='0.589824');cancel_event=threading.Event()
  ttk.Label(root,text='Image to caption').pack(anchor='w',padx=15,pady=(16,4)); row=ttk.Frame(root);row.pack(fill='x',padx=15);ttk.Entry(row,textvariable=path).pack(side='left',fill='x',expand=True);ttk.Button(row,text='Choose image',command=lambda:path.set(filedialog.askopenfilename(filetypes=[('Images','*.jpg *.jpeg *.png *.webp')]))).pack(side='left',padx=8)
  face_check=ttk.Checkbutton(root,text='Include enhanced face crops (slower)',variable=face_enabled);face_check.pack(anchor='w',padx=15,pady=(6,0))
  text_check=ttk.Checkbutton(root,text='Include enhanced text crops (slower)',variable=text_enabled);text_check.pack(anchor='w',padx=15)
+ subfolders_check=ttk.Checkbutton(root,text='Include images in subfolders',variable=subfolders_enabled);subfolders_check.pack(anchor='w',padx=15)
  size_row=ttk.Frame(root);size_row.pack(anchor='w',padx=15,pady=5);full_check=ttk.Checkbutton(size_row,text='Use full-size image',variable=full_size);full_check.pack(side='left');ttk.Label(size_row,text='  or limit to megapixels:').pack(side='left');mp_entry=ttk.Entry(size_row,textvariable=mp_value,width=10);mp_entry.pack(side='left',padx=5)
  def get_mp():
   if full_size.get():return None
@@ -244,8 +246,8 @@ def gui():
   if not folder:return
   try:mp=get_mp()
   except ValueError as exc:messagebox.showerror('Invalid image size',str(exc));return
-  out=folder;use_faces=face_enabled.get();use_text=text_enabled.get();cancel_event.clear();cancel_button.configure(state='normal')
-  button.configure(state='disabled');batch_button.configure(state='disabled');face_check.configure(state='disabled');text_check.configure(state='disabled');status.set('Starting folder captioning...');estimate[0]=''
+  out=folder;use_faces=face_enabled.get();use_text=text_enabled.get();use_subfolders=subfolders_enabled.get();cancel_event.clear();cancel_button.configure(state='normal')
+  button.configure(state='disabled');batch_button.configure(state='disabled');face_check.configure(state='disabled');text_check.configure(state='disabled');subfolders_check.configure(state='disabled');status.set('Starting folder captioning...');estimate[0]=''
   def worker():
    try:
     def update(i,total,name):root.after(0,lambda:(status.set(f'Image {i} of {total}: {name}'),started.__setitem__(0,time.monotonic()),stage_name.__setitem__(0,'Preparing image')))
@@ -253,13 +255,13 @@ def gui():
     def saved(seconds,remaining):
      times.append(seconds);minutes=round(sum(times)/len(times)*remaining/60,1)
      root.after(0,lambda m=minutes:estimate.__setitem__(0,f' · about {m:g} minutes left (estimate)'))
-    result=caption_folder(folder,out,update,stop=cancel_event,stage=set_stage,on_saved=saved,face_crops=use_faces,text_crops=use_text,megapixels=mp)
+    result=caption_folder(folder,out,update,stop=cancel_event,stage=set_stage,on_saved=saved,face_crops=use_faces,text_crops=use_text,megapixels=mp,include_subfolders=use_subfolders)
     def finished():
-     started[0]=None;detail.set('');button.configure(state='normal');batch_button.configure(state='normal');face_check.configure(state='normal');text_check.configure(state='normal');cancel_button.configure(state='disabled')
+     started[0]=None;detail.set('');button.configure(state='normal');batch_button.configure(state='normal');face_check.configure(state='normal');text_check.configure(state='normal');subfolders_check.configure(state='normal');cancel_button.configure(state='disabled')
      label='Cancelled' if result['cancelled'] else 'Finished';status.set(f"{label}: {result['saved']} saved, {result['skipped']} skipped, {len(result['errors'])} failed, {result['remaining']} remaining.")
      if result['errors']:messagebox.showwarning('Some images failed','\n'.join(f'{name}: {error}' for name,error in result['errors'][:10]))
     root.after(0,finished)
-   except Exception as exc:root.after(0,lambda e=str(exc):(started.__setitem__(0,None),detail.set(''),status.set('Folder captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),face_check.configure(state='normal'),text_check.configure(state='normal'),cancel_button.configure(state='disabled'),messagebox.showerror('Folder captioning failed',e)))
+   except Exception as exc:root.after(0,lambda e=str(exc):(started.__setitem__(0,None),detail.set(''),status.set('Folder captioning did not complete.'),button.configure(state='normal'),batch_button.configure(state='normal'),face_check.configure(state='normal'),text_check.configure(state='normal'),subfolders_check.configure(state='normal'),cancel_button.configure(state='disabled'),messagebox.showerror('Folder captioning failed',e)))
   threading.Thread(target=worker,daemon=True).start()
  batch_button=ttk.Button(root,text='Caption a folder',command=batch);batch_button.pack(anchor='w',padx=15,pady=6)
  def cancel():

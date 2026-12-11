@@ -33,6 +33,16 @@ class TestCaption(unittest.TestCase):
  def test_folder_rejects_empty_directory(self):
   with tempfile.TemporaryDirectory() as d:
    with self.assertRaises(ValueError):caption.caption_folder(d,pathlib.Path(d)/'output')
+ def test_optional_nested_folders_save_beside_each_image(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=pathlib.Path(d);sub=root/'nested';deep=sub/'deep';deep.mkdir(parents=True)
+   for p in (root/'a.jpg',sub/'a.png',deep/'b.webp'):p.write_bytes(b'x')
+   (sub/'a.txt').write_text('existing',encoding='utf8')
+   def fake(path,progress,face_crops,text_crops,megapixels,stop):return path.name,1
+   with mock.patch.object(caption,'caption',side_effect=fake):
+    first=caption.caption_folder(root,root);self.assertEqual(first['saved'],1);self.assertFalse((deep/'b.txt').exists())
+    second=caption.caption_folder(root,root,include_subfolders=True)
+   self.assertEqual((second['saved'],second['skipped']),(1,2));self.assertEqual((sub/'a.txt').read_text(encoding='utf8'),'existing');self.assertEqual((deep/'b.txt').read_text(encoding='utf8'),'b.webp\n')
  def test_folder_forwards_progress_stages(self):
   with tempfile.TemporaryDirectory() as d:
    root=pathlib.Path(d);(root/'one.jpg').write_bytes(b'x');seen=[]
