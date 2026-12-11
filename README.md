@@ -4,9 +4,9 @@ A Windows captioning application that reproduces the tested local Qwen image-cap
 
 ## What it does
 
-1. Scans the image locally for likely text using EasyOCR's CRAFT detector, without using its guessed text as a caption.
-2. If no text is detected, sends the image at a maximum 768-pixel longest edge. It preserves aspect ratio and does not enlarge small images.
-3. If text is detected, sends the original image and up to four detected text-region views to Qwen in **one request**. Small regions are enlarged by Kandinsky ImageSR 2.0 Q8 at creativity 0, then limited to 768 pixels for the detail view.
+1. Optionally scans the image locally for likely text using EasyOCR's CRAFT detector, without using its guessed text as a caption. Text crops are enabled by default.
+2. Optionally scans a 768-pixel copy for faces and maps detected boxes back to the original. Face crops are enabled by default; detection can miss faces or produce false positives.
+3. Sends the main image and the selected face crops and up to four text-region crops to Qwen in **one request**. Small crops are enlarged by Kandinsky ImageSR 2.0 Q8 at creativity 0, then limited to 768 pixels for the detail view. Larger crops are reduced to 768 pixels. All crops originate from the full-resolution source.
 4. Writes a Prompt Poker-style caption with the supplied field instructions. Obvious process/check sections, duplicate complete captions and a few recurring absence notices are removed locally.
 5. Captions individual images or a folder, processing images one at a time. Existing files are **never overwritten**.
 
@@ -26,6 +26,8 @@ This is a single-pass, Prompt Poker-**style** implementation. It does not claim 
 3. For each component, choose whether you already have the tested version. If yes, provide its local path; if no, the installer downloads it. Qwen's two shards must share one folder and retain their original names.
 4. The installer verifies the exact Qwen shards, projector, and Kandinsky Q8 weight file against SHA-256 checksums. It installs isolated Python environments and the local detector. Existing model files are read, not overwritten.
 5. Double-click **Start-Captioner.bat**, select an image, and start. Its caption is saved beside the image using the same base name (for example, `XYZ.png` becomes `XYZ.txt`). Existing files are never overwritten. The model can take a few minutes to load; the first Kandinsky load can be longer. Keep the caption window open for repeated use so Kandinsky can be reused.
+
+Face crops and text crops can be toggled separately. Both are enabled by default and may increase processing time. The main image defaults to **0.589824 megapixels** (the area of 768 × 768), preserves aspect ratio, and is never enlarged. Enter another megapixel budget or select **Use full-size image**. Crop extraction still uses the original image. Larger inputs may take longer and use more memory.
 
 For a batch, select **Caption a folder** and choose the image folder. Captions are saved beside the images, using the image's base name with a `.txt` extension. Existing caption files are skipped, including images sharing the same base name. JPEG, PNG and WebP files directly in the selected folder are processed, one at a time; subfolders are not scanned. The model server, text detector and upscaler (when needed) are reused while the window remains open; Qwen may still load model components on demand. The window reports progress, skipped files and failures. Keep it open until the batch finishes; if interrupted, rerun it to skip captions already saved.
 
@@ -57,6 +59,7 @@ Images are sent to a local server. The text detector and upscaler run locally. T
 - [AtomicChat Qwen4-35B-A3B Uncensored GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF), Apache-2.0; `AD-IQ2_XS` two-shard build and F16 vision projector.
 - [llama.cpp](https://github.com/ggml-org/llama.cpp), MIT; official Windows CUDA 12.4 b12973 binary.
 - [EasyOCR](https://github.com/JaidedAI/EasyOCR), Apache-2.0, and its detector weights.
+- [Ultralytics](https://github.com/ultralytics/ultralytics), AGPL-3.0 (or its commercial terms), and the [Bingsu face detector](https://huggingface.co/Bingsu/adetailer); these components have their own licenses and terms.
 - [Kandinsky ImageSR 2.0 GGUF](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF), MIT; Q8 weights and accompanying VAE.
 - [PyTorch](https://pytorch.org/) and their respective dependencies and licenses.
 

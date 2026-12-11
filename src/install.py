@@ -11,6 +11,8 @@ SHARD1='Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf'
 SHARD2='Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf'
 VISION='mmproj-Qwen4-35B-A3B-F16.gguf'
 KWEIGHTS='Kandinsky-ImageSR-2.0-x1-Q8_0.gguf'
+FACE='face_yolov8m.pt'
+FACE_HASH='717923c19b3f4bbf5250b728f1fa6b2cb72a33aed1d236ea9caf0e21ad943e5f'
 HASHES={SHARD1:'c64444d6549f81d9674738cbde2f65433dc4fa8e84e9c8f7f8ac1e0a5698eee8',SHARD2:'49b857ad091ade192fedea77effbb613853803ec78cfeF2a021d0502106ad089'.lower(),VISION:'2cbab98319622627295d8bc182e79e504e5417c868633119fe1c0037561f1855',KWEIGHTS:'4e56a9da4e37f0114283d2a62bdcf240a7047a3e2252d9fd73568b8f4aff5ac7'}
 # Qwen shard 1 hash below is the published SHA-256, not the Xet identifier.
 HASHES[SHARD1]='c64444d6549f81d9674738cbde2f65433dc4fa8e84e9c8f7f8ac1e0a5698eee8'
@@ -100,9 +102,16 @@ def main():
  else:runtime=download_runtime(data)
  devices=subprocess.run([str(runtime),'--list-devices'],capture_output=True,text=True,timeout=60,check=True)
  if 'CUDA' not in devices.stdout+devices.stderr:raise RuntimeError('The selected runtime did not find an NVIDIA CUDA device. Check the NVIDIA driver and CUDA runtime files.')
+ if yes('Do you already have the tested face_yolov8m.pt face detector?'):
+  face=path_input('Full path to face_yolov8m.pt')
+ else:
+  folder=data/'face-detector';folder.mkdir(parents=True,exist_ok=True)
+  snapshot_download('Bingsu/adetailer',revision='53cc19d',local_dir=folder,allow_patterns=[FACE]);face=folder/FACE
+ verify(face,FACE_HASH)
  print('Installing image detection and CUDA libraries into the project environment...',flush=True)
  run(sys.executable,'-m','pip','install','--index-url','https://download.pytorch.org/whl/cu130','torch==2.14.1+cu130','torchvision==0.29.1+cu130')
  run(sys.executable,'-m','pip','install','easyocr==1.7.2','numpy==2.5.2','opencv-python-headless==5.0.0.93','scipy==1.18.1','scikit-image==0.26.0','Pillow==11.3.0','PyYAML==6.0.2')
+ run(sys.executable,'-m','pip','install','ultralytics==8.4.143')
  print('Installing the separate Kandinsky environment...',flush=True)
  kvenv=ROOT/'.kandinsky-venv';kpython=kvenv/'Scripts'/'python.exe'
  if not kpython.is_file():run(sys.executable,'-m','venv',kvenv)
@@ -114,7 +123,7 @@ def main():
  run(kpython,'-c',"import torch; assert torch.cuda.is_available(), 'CUDA unavailable in the Kandinsky environment'")
  detector=data/'text-detector';detector.mkdir(parents=True,exist_ok=True)
  run(sys.executable,'-c',"import easyocr,sys; easyocr.Reader(['en'],gpu=False,model_storage_directory=sys.argv[1],download_enabled=True,recognizer=False,verbose=False)",str(detector))
- config={'qwen_model':str((qdir/SHARD1).resolve()),'vision':str(vision.resolve()),'runtime':str(runtime.resolve()),'kandinsky_python':str(kpython.resolve()),'kandinsky_model':str(kdir.resolve()),'kandinsky_weights':str(weights.resolve()),'data_dir':str(data.resolve())}
+ config={'qwen_model':str((qdir/SHARD1).resolve()),'vision':str(vision.resolve()),'runtime':str(runtime.resolve()),'kandinsky_python':str(kpython.resolve()),'kandinsky_model':str(kdir.resolve()),'kandinsky_weights':str(weights.resolve()),'face_model':str(face.resolve()),'data_dir':str(data.resolve())}
  target=ROOT/'config.json';temp=ROOT/'config.json.tmp';temp.write_text(json.dumps(config,indent=2)+'\n',encoding='utf8');temp.replace(target)
  print('Configuration saved. Start the captioner with Start-Captioner.bat.')
 if __name__=='__main__':
