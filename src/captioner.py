@@ -32,6 +32,13 @@ def remove_duplicate_caption(text):
  return text
 KANDINSKY_WORKER=ROOT/'src'/'kandinsky_worker.py'
 _upscaler=None
+_detector=None
+def text_detector():
+ global _detector
+ if _detector is None:
+  import easyocr
+  _detector=easyocr.Reader(['en'],gpu=False,model_storage_directory=str(pathlib.Path(config()['data_dir'])/'text-detector'),download_enabled=False,recognizer=False,verbose=False)
+ return _detector
 class KandinskyUpscaler:
  def __init__(self):
   cfg=config();KANDINSKY_PYTHON=pathlib.Path(cfg['kandinsky_python']);KANDINSKY_MODEL=pathlib.Path(cfg['kandinsky_model']);KANDINSKY_WEIGHTS=pathlib.Path(cfg['kandinsky_weights'])
@@ -81,13 +88,13 @@ def caption(image):
  if not mime:raise ValueError('Choose a JPEG, PNG, or WebP image.')
  start=time.time()
  # Locate potential lettering locally; never pass an OCR guess as ground truth.
- import easyocr, numpy as np, cv2, torch
+ import numpy as np, cv2, torch
  torch.set_num_threads(4)
  from PIL import Image,ImageOps
  with Image.open(p) as src:
   oriented=ImageOps.exif_transpose(src).copy();has_alpha=oriented.mode in ('RGBA','LA') or 'transparency' in oriented.info
   im=oriented.convert('RGB')
- detector=easyocr.Reader(['en'],gpu=False,model_storage_directory=str(pathlib.Path(config()['data_dir'])/'text-detector'),download_enabled=False,recognizer=False,verbose=False)
+ detector=text_detector()
  horizontal,free=detector.detect(cv2.cvtColor(np.asarray(im),cv2.COLOR_RGB2BGR)); boxes=[]
  for x1,x2,y1,y2 in horizontal[0]: boxes.append((x1,y1,x2,y2))
  for poly in free[0]:

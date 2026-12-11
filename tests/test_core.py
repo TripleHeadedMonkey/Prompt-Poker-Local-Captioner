@@ -6,6 +6,10 @@ def load(name,path):
 caption=load('captioner',ROOT/'src'/'captioner.py')
 installer=load('installer',ROOT/'src'/'install.py')
 class TestCaption(unittest.TestCase):
+ def test_detector_is_loaded_once_and_reused(self):
+  reader=mock.Mock(return_value=object());fake=types.SimpleNamespace(Reader=reader)
+  with mock.patch.object(caption,'_detector',None),mock.patch.object(caption,'config',return_value={'data_dir':'test'}),mock.patch.dict(sys.modules,{'easyocr':fake}):
+   first=caption.text_detector();second=caption.text_detector();self.assertIs(first,second);reader.assert_called_once()
  def test_process_section_before_prompt(self):
   s='Scene: room\n**Final check:** private\nnotes\n**Prompt:** description';r=caption.remove_process_sections(s);self.assertIn('description',r);self.assertNotIn('private',r)
  def test_process_section_after_prompt(self):
